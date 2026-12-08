@@ -56,8 +56,8 @@ export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function Ter
   const pendingSend = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fail = (e: unknown) => Alert.alert("Could not reach it", e instanceof Error ? e.message : String(e));
-  const route = useRef({ conn, address });
-  route.current = { conn, address };
+  const route = useRef({ sessionKey, conn, address });
+  route.current = { sessionKey, conn, address };
   const call = (method: string, params: object, timeoutMs?: number) => {
     const { conn, address } = route.current;
     return conn ? conn.call(method, { terminal: address, ...params }, timeoutMs) : Promise.reject(new Error("This session's machine is not connected"));
@@ -163,15 +163,21 @@ export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function Ter
   // path sent after the composer's draft, which the agent reads as the question.
   const takePhoto = async () => {
     if (snapping) return;
-    const allowed = await ImagePicker.requestCameraPermissionsAsync();
-    if (!allowed.granted) return void Alert.alert("No camera", "Allow Herdr to use the camera in the phone's settings.");
-    const shot = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.6, base64: true, exif: false });
-    const jpeg = shot.assets?.[0]?.base64;
-    if (!jpeg) return;
     setSnapping(true);
+    const session = sessionKey;
+    const stillHere = () => {
+      if (route.current.sessionKey !== session) throw new Error("You left the session before the photo was sent");
+    };
     try {
+      const allowed = await ImagePicker.requestCameraPermissionsAsync();
+      if (!allowed.granted) return void Alert.alert("No camera", "Allow Herdr to use the camera in the phone's settings.");
+      const shot = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.6, base64: true, exif: false });
+      const jpeg = shot.assets?.[0]?.base64;
+      if (!jpeg) return;
       await inFront();
+      stillHere();
       const { path } = await call("terminal.put", { name: "photo.jpg", data: jpeg }, 120_000);
+      stillHere();
       const draft = latest.current.trim();
       await send(`${draft ? `${draft}\n\n` : ""}Photo from my phone: ${path}`);
     } finally {
