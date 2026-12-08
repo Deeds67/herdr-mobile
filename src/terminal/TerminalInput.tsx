@@ -31,7 +31,9 @@ type Props = {
 
 const NAMED: Record<string, string> = { " ": "space", "\x7f": "backspace", "\r": "enter" };
 
-// Resolves once the app is in front again, after the camera.
+// Resolves once the app is in front again. Coming back from the camera, the
+// layout probes the line; a photo put queued ahead of that probe would hold its
+// answer back past the probe's timeout and the line would be closed.
 const inFront = () =>
   AppState.currentState === "active"
     ? Promise.resolve()
@@ -164,7 +166,7 @@ export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function Ter
     const allowed = await ImagePicker.requestCameraPermissionsAsync();
     if (!allowed.granted) return void Alert.alert("No camera", "Allow Herdr to use the camera in the phone's settings.");
     const shot = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.6, base64: true, exif: false });
-    const jpeg = shot.canceled ? null : shot.assets[0]?.base64;
+    const jpeg = shot.assets?.[0]?.base64;
     if (!jpeg) return;
     setSnapping(true);
     try {
@@ -172,8 +174,6 @@ export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function Ter
       const { path } = await call("terminal.put", { name: "photo.jpg", data: jpeg }, 120_000);
       const draft = latest.current.trim();
       await send(`${draft ? `${draft}\n\n` : ""}Photo from my phone: ${path}`);
-    } catch (e) {
-      fail(e);
     } finally {
       setSnapping(false);
     }
