@@ -9,7 +9,8 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type RefO
 import { Alert, AppState, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { utf8Encode } from "../hc/bytes";
-import { HcError, type HcConnection } from "../hc/connection";
+import { fleet } from "../fleet-store";
+import { HcError } from "../hc/connection";
 import { updateSettings, useSettings } from "../settings";
 import { colors, fonts, radius, space } from "../ui/theme";
 import { KEY_BAR, keyBytes } from "./keys";
@@ -22,9 +23,6 @@ export type TerminalInputHandle = { openKeyboard(): void };
 type Props = {
   /** Resets typing state when it changes. */
   sessionKey: string;
-  /** Null while the session's machine reconnects. */
-  conn: HcConnection | null;
-  address: string;
   terminal: RefObject<TerminalHandle | null>;
   keyboardHeight: number;
 };
@@ -41,7 +39,7 @@ const inFront = () =>
         const sub = AppState.addEventListener("change", (s) => s === "active" && (sub.remove(), done()));
       });
 
-export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function TerminalInput({ sessionKey, conn, address, terminal, keyboardHeight }, ref) {
+export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function TerminalInput({ sessionKey, terminal, keyboardHeight }, ref) {
   const settings = useSettings();
   const insets = useSafeAreaInsets();
   const message = settings.inputMode === "message";
@@ -56,12 +54,11 @@ export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function Ter
   const pendingSend = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fail = (e: unknown) => Alert.alert("Could not reach it", e instanceof Error ? e.message : String(e));
-  const route = useRef({ sessionKey, conn, address });
-  route.current = { sessionKey, conn, address };
-  const call = (method: string, params: object, timeoutMs?: number) => {
-    const { conn, address } = route.current;
-    return conn ? conn.call(method, { terminal: address, ...params }, timeoutMs) : Promise.reject(new Error("This session's machine is not connected"));
-  };
+  const current = useRef(sessionKey);
+  current.current = sessionKey;
+  // While the machine reconnects, calls wait for it.
+  const call = (method: string, params: Record<string, unknown>, options?: { timeoutMs?: number; retry?: boolean }) =>
+    fleet.callSession(current.current, method, params, options);
 
   const resetMirror = () => {
     mirror.current = "";
@@ -166,7 +163,7 @@ export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function Ter
     setSnapping(true);
     const session = sessionKey;
     const stillHere = () => {
-      if (route.current.sessionKey !== session) throw new Error("You left the session before the photo was sent");
+      if (current.current !== session) throw new Error("You left the session before the photo was sent");
     };
     try {
       const allowed = await ImagePicker.requestCameraPermissionsAsync();
@@ -176,7 +173,8 @@ export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function Ter
       if (!jpeg) return;
       await inFront();
       stillHere();
-      const { path } = await call("terminal.put", { name: "photo.jpg", data: jpeg }, 120_000);
+      // A line that died while the camera was open drops under the put; send it again on the new one.
+      const { path } = await call("terminal.put", { name: "photo.jpg", data: jpeg }, { timeoutMs: 120_000, retry: true });
       stillHere();
       const draft = latest.current.trim();
       await send(`${draft ? `${draft}\n\n` : ""}Photo from my phone: ${path}`);

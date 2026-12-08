@@ -173,6 +173,9 @@ test("a line that went silent while the phone slept is noticed and replaced", as
   expect(fleet.targets().map((t) => t.coreId)).toContain(target.coreId);
   await expect(fleet.call(target, "server.status", {})).rejects.toThrow(/not connected/);
 
+  // A photo taken meanwhile waits for the machine instead of failing.
+  const put = fleet.callSession<{ path: string }>(key, "terminal.put", { name: "photo.jpg", data: "aGk=" }, { retry: true });
+
   // However many callers ask at once, one attempt.
   blackHole = false;
   fleet.reconnect();
@@ -180,6 +183,36 @@ test("a line that went silent while the phone slept is noticed and replaced", as
   fleet.probe();
   await until(() => fleet.snapshot().links[0].state === "connected", 8000);
   expect(opened).toBe(2);
+  expect((await put).path).toMatch(/photo.*\.jpg$/);
+}, 30_000);
+
+test("a photo sent on a line that died unnoticed goes again on the new one", async () => {
+  // Only the first line goes dead; the network is back for the next one.
+  let blackHole = false;
+  let opened = 0;
+  const flaky = async (c: MachineConfig) => {
+    const first = ++opened === 1;
+    const real = hcProcessTransport({ ...base, HC_SESSION: c.host });
+    const dead = () => first && blackHole;
+    return {
+      send: (b: Uint8Array) => !dead() && real.send(b),
+      close: () => real.close(),
+      listen: (onData: (b: Uint8Array) => void, onClose: (r: string | null) => void) =>
+        real.listen((b) => !dead() && onData(b), onClose),
+    };
+  };
+  const fleet = new Fleet(flaky);
+  fleets.push(fleet);
+  fleet.setMachines([B]);
+  await until(() => fleet.snapshot().links[0].state === "connected");
+  const key = await fleet.run(fleet.targets()[0], { argv: ["cat"], name: "photo-on-dead-line" });
+  await until(() => fleet.snapshot().sessions.some((s) => s.key === key));
+
+  // Back from the camera: the line still looks connected, the put goes into the void, and the probe closes it.
+  blackHole = true;
+  const put = fleet.callSession<{ path: string }>(key, "terminal.put", { name: "photo.jpg", data: "aGk=" }, { retry: true });
+  fleet.probe();
+  expect((await put).path).toMatch(/photo.*\.jpg$/);
 }, 30_000);
 
 test("spaces come from each machine's herdr-app document and from labels, with sub-agents under their parent", async () => {

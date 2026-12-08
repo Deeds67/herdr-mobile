@@ -340,6 +340,58 @@ export class Fleet {
     return session && conn ? { conn, address: session.address, session } : null;
   }
 
+  /**
+   * A call on a session's terminal that waits up to `waitMs` for its machine to
+   * connect, as it does for a moment after the phone wakes or returns from the
+   * camera. With `retry`, a line that drops during the call is replaced and the
+   * call made again on the new one: only for calls that are safe to repeat.
+   */
+  async callSession<T = any>(
+    key: string,
+    method: string,
+    params: Record<string, unknown>,
+    { timeoutMs, waitMs = 30_000, retry = false }: { timeoutMs?: number; waitMs?: number; retry?: boolean } = {},
+  ): Promise<T> {
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const route = await this.connected(key, deadline - Date.now());
+      try {
+        return await route.conn.call<T>(method, { terminal: route.address, ...params }, timeoutMs);
+      } catch (e) {
+        if (!retry || !route.conn.isClosed || Date.now() >= deadline) throw e;
+      }
+    }
+  }
+
+  /** The route to a session once its machine is connected, waiting up to `waitMs`. */
+  private connected(key: string, waitMs: number): Promise<NonNullable<ReturnType<Fleet["route"]>>> {
+    const now = () => {
+      const route = this.route(key);
+      return route && this.links.get(route.session.linkId)?.state === "connected" ? route : null;
+    };
+    const ready = now();
+    if (ready) return Promise.resolve(ready);
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer);
+        off();
+      };
+      const timer = setTimeout(() => {
+        done();
+        reject(new Error("This session's machine is not connected"));
+      }, Math.max(0, waitMs));
+      const off = this.subscribe(() => {
+        const route = now();
+        if (route) {
+          done();
+          resolve(route);
+        }
+      });
+      // Someone is waiting: a link sitting out its retry delay tries now.
+      this.reconnect();
+    });
+  }
+
   private session(link: Link, core: CoreInfo, t: Terminal): Session {
     const slash = t.address.indexOf("/");
     if (slash < 0) {

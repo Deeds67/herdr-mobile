@@ -90,7 +90,7 @@ export default function SessionScreen() {
         </View>
       )}
       {live && session ? (
-        <TerminalInput ref={input} sessionKey={key} conn={conn} address={session.address} terminal={terminal} keyboardHeight={keyboard} />
+        <TerminalInput ref={input} sessionKey={key} terminal={terminal} keyboardHeight={keyboard} />
       ) : (
         <View style={{ height: Math.max(insets.bottom, space.sm) }} />
       )}
