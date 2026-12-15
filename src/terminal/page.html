@@ -10,6 +10,11 @@
   #term { transform-origin: 0 0; }
   body.fit #term { position: absolute; inset: 4px; }
   .xterm .xterm-viewport { background: #0d1117 !important; }
+  /* The phone's own text selection: hold selects a word, handles extend it, the
+     system menu copies. xterm turns selection and touches off on the rows;
+     they are real text, so turn both back on, but only from a hold on: text a
+     tap lands on would take focus, and the keyboard, from the app's field. */
+  body.selectable .xterm .xterm-rows, body.selectable .xterm .xterm-rows * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; pointer-events: auto !important; }
 </style>
 </head>
 <body>
@@ -136,8 +141,57 @@
     }, 16);
   }
 
+  function selecting() {
+    var sel = window.getSelection();
+    return !!sel && !sel.isCollapsed && el.contains(sel.anchorNode);
+  }
+
+  // Copy what was selected without the blank cells that pad terminal lines:
+  // each line loses its trailing spaces, the whole loses blank edges, and a
+  // line the terminal wrapped is joined back to the line it continues.
+  document.addEventListener("copy", function (e) {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !el.contains(sel.anchorNode) || !e.clipboardData) return;
+    var rows = el.querySelector(".xterm-rows"), first = sel.getRangeAt(0).startContainer;
+    while (first && first.parentNode !== rows) first = first.parentNode;
+    var top = first ? Array.prototype.indexOf.call(rows.children, first) : -1;
+    var buf = term.buffer.active;
+    var wrapped = function (i) {
+      if (top < 0) return false;
+      var line = buf.getLine(buf.viewportY + top + i + 1);
+      return !!line && line.isWrapped;
+    };
+    var text = sel.toString().replace(/ /g, " ").split("\n")
+      .map(function (line, i) { return wrapped(i) ? line : line.replace(/\s+$/, "") + "\n"; }).join("")
+      .replace(/^\s*\n/, "").replace(/^ +(?=\S)/, "").replace(/\s+$/, "");
+    e.clipboardData.setData("text/plain", text);
+    e.preventDefault();
+  });
+
+  // Touches are ours alone (scrolling below). xterm's gesture handler, on the
+  // document, cancels touchstart over the terminal, which stops the phone's
+  // hold-to-select; stopping touches here, before the document, keeps it out.
+  ["touchstart", "touchmove", "touchend", "touchcancel"].forEach(function (type) {
+    window.addEventListener(type, function (e) { e.stopPropagation(); }, { passive: true, capture: true });
+  });
+
+  // Text turns selectable once a finger has rested a moment, so the phone's
+  // hold-to-select finds it, and stops being so when nothing is selected.
+  var holdTimer = null;
+  function unselectable() {
+    clearTimeout(holdTimer);
+    if (!selecting()) document.body.classList.remove("selectable");
+  }
+  document.addEventListener("selectionchange", function () {
+    if (!holdTimer && !selecting()) document.body.classList.remove("selectable");
+  });
+
   window.addEventListener("touchstart", function (e) {
     stopFling();
+    clearTimeout(holdTimer); holdTimer = null;
+    if (e.touches.length === 1 && !selecting()) {
+      holdTimer = setTimeout(function () { document.body.classList.add("selectable"); }, 350);
+    }
     if (e.touches.length !== 1) { touch = null; return; }
     var p = e.touches[0];
     touch = { x: p.clientX, y: p.clientY, t: Date.now(), moved: false, scrolling: false, zoomed: false, dx: 0, dy: 0 };
@@ -147,10 +201,13 @@
   window.addEventListener("touchmove", function (e) {
     if (!touch) return;
     if (e.touches.length !== 1) { touch = null; return; }
+    // While text is selected a drag moves its handles: leave it to the system.
+    if (selecting()) { touch = null; return; }
     var p = e.touches[0], dx = p.clientX - touch.x, dy = p.clientY - touch.y;
     touch.dx = dx; touch.dy = dy;
     if (!touch.moved && dx * dx + dy * dy > 100) {
       touch.moved = true;
+      unselectable(); holdTimer = null;
       var zoomed = window.visualViewport && window.visualViewport.scale > 1.01;
       touch.zoomed = !!zoomed;
       touch.scrolling = Math.abs(dy) > Math.abs(dx) && !zoomed;
@@ -220,6 +277,12 @@
   }
 
   window.addEventListener("touchend", function (e) {
+    clearTimeout(holdTimer); holdTimer = null;
+    // A tap leaves no selection behind; a hold keeps the one it made.
+    if (!selecting() || (touch && !touch.moved && Date.now() - touch.t < 350)) {
+      window.getSelection().removeAllRanges();
+      document.body.classList.remove("selectable");
+    }
     if (!touch) return;
     if (!touch.moved && Date.now() - touch.t < 350) {
       var url = linkAt(touch.x, touch.y);
@@ -233,7 +296,7 @@
     touch = null;
   }, { passive: true, capture: true });
 
-  window.addEventListener("touchcancel", function () { touch = null; }, { passive: true, capture: true });
+  window.addEventListener("touchcancel", function () { touch = null; unselectable(); holdTimer = null; }, { passive: true, capture: true });
   var size = { cols: 80, rows: 24 };
 
   // View mode: the terminal keeps its own size, scaled to the screen width.
@@ -280,7 +343,8 @@
         checkModes();
       } else if (msg.type === "mode") {
         mode = msg.mode;
-        document.body.className = mode;
+        document.body.classList.remove("fit", "full", "view");
+        document.body.classList.add(mode);
         if (msg.cols && msg.rows) size = { cols: msg.cols, rows: msg.rows };
         layout();
       } else if (msg.type === "size") {
@@ -300,7 +364,17 @@
   if (document.fonts && document.fonts.load) document.fonts.load("12px NerdSymbols").then(useIconFont, useIconFont);
   else useIconFont();
 
-  window.addEventListener("resize", layout);
+  // Holding to select text takes the focus, and the keyboard, from the app's
+  // field: the page grows, and fitting to it would redraw the rows and lose the
+  // selection. Keep the size until nothing is selected.
+  var layoutWaiting = false;
+  window.addEventListener("resize", function () {
+    if (document.body.classList.contains("selectable")) layoutWaiting = true;
+    else layout();
+  });
+  document.addEventListener("selectionchange", function () {
+    if (layoutWaiting && !document.body.classList.contains("selectable")) { layoutWaiting = false; layout(); }
+  });
   post({ type: "ready" });
 })();
 </script>

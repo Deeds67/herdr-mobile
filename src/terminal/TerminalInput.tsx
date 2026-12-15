@@ -6,7 +6,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
-import { Alert, AppState, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, AppState, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { utf8Encode } from "../hc/bytes";
 import { fleet } from "../fleet-store";
@@ -205,6 +205,8 @@ export const TerminalInput = forwardRef<TerminalInputHandle, Props>(function Ter
     const input = capture.current;
     if (!input) return;
     if (input.isFocused()) {
+      // On iOS a focused field already has the keyboard: blurring would flash it.
+      if (Platform.OS === "ios") return;
       input.blur();
       setTimeout(() => input.focus(), 60);
     } else input.focus();
